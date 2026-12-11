@@ -1,0 +1,69 @@
+name: Daily GTA Clips VI Auto-Publisher
+
+on:
+  schedule:
+    # Runs daily at 14:00 UTC (7:00 PM Pakistan Standard Time / PKT)
+    - cron: "0 14 * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Test mode only (do not actually upload)"
+        required: false
+        default: "false"
+        type: choice
+        options:
+          - "false"
+          - "true"
+
+jobs:
+  publish_daily_clip:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Agent Code
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install Dependencies
+        run: pip install -r requirements.txt
+
+      - name: Run Modular Auto-Publisher Agent
+        env:
+          # Mode
+          DRY_RUN: ${{ github.event.inputs.dry_run || 'false' }}
+          MOVE_ON_PARTIAL_SUCCESS: "true"
+
+          # Auto-persist rotated TikTok refresh tokens back to GitHub Secrets
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GH_PAT_SECRETS: ${{ secrets.GH_PAT_SECRETS }}
+
+          # 1-Click Platform Toggles (set in Repo Settings -> Variables -> Actions)
+          ENABLE_YOUTUBE: ${{ vars.ENABLE_YOUTUBE || 'true' }}
+          ENABLE_TIKTOK: ${{ vars.ENABLE_TIKTOK || 'true' }}
+          ENABLE_FACEBOOK: ${{ vars.ENABLE_FACEBOOK || 'true' }}
+          ENABLE_INSTAGRAM: ${{ vars.ENABLE_INSTAGRAM || 'false' }}
+
+          # Google Drive + YouTube
+          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+          GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
+          DRIVE_QUEUE_FOLDER_ID: ${{ secrets.DRIVE_QUEUE_FOLDER_ID }}
+          DRIVE_POSTED_FOLDER_ID: ${{ secrets.DRIVE_POSTED_FOLDER_ID }}
+          YOUTUBE_PRIVACY_STATUS: ${{ vars.YOUTUBE_PRIVACY_STATUS || 'public' }}
+
+          # TikTok (TIKTOK_MODE = "inbox" for Drafts before audit, "direct" after audit)
+          TIKTOK_CLIENT_KEY: ${{ secrets.TIKTOK_CLIENT_KEY }}
+          TIKTOK_CLIENT_SECRET: ${{ secrets.TIKTOK_CLIENT_SECRET }}
+          TIKTOK_ACCESS_TOKEN: ${{ secrets.TIKTOK_ACCESS_TOKEN }}
+          TIKTOK_REFRESH_TOKEN: ${{ secrets.TIKTOK_REFRESH_TOKEN }}
+          TIKTOK_MODE: ${{ vars.TIKTOK_MODE || 'inbox' }}
+
+          # Meta (Facebook Page: GTA Clips VI + Instagram Creator Account)
+          META_ACCESS_TOKEN: ${{ secrets.META_ACCESS_TOKEN }}
+          META_FB_PAGE_ID: ${{ secrets.META_FB_PAGE_ID }}
+          META_IG_USER_ID: ${{ secrets.META_IG_USER_ID }}
+          META_GRAPH_VERSION: ${{ vars.META_GRAPH_VERSION || 'v22.0' }}
+        run: python main.py
