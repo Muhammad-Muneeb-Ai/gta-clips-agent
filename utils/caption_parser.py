@@ -40,19 +40,16 @@ def _normalize_text(text: str) -> str:
 
 
 def _humanize_filename(video_filename: str) -> str:
-    stem = Path(video_filename).stem
-    stem = re.sub(r"__(hookcard|stack|news|bubble|cinematic)$", "", stem, flags=re.IGNORECASE)
-    stem = re.sub(r"^\d+[_-]+", "", stem)
-    words = [w for w in re.split(r"[-_]+", stem) if w]
-    if not words:
-        return "Insane GTA 6 Moment"
-    return " ".join(words).title()
+    stem = video_filename.rsplit(".", 1)[0]
+    stem = re.sub(r"__[a-zA-Z0-9_-]+$", "", stem)
+    stem = re.sub(r"^(?:\d{4}[-_]\d{2}[-_]\d{2}[-_])?(?:\d+[-_])+", "", stem)
+    return stem.replace("-", " ").replace("_", " ").strip().title()
 
 
 def _extract_slug(video_filename: str) -> str:
     stem = Path(video_filename).stem
     stem = re.sub(r"__(hookcard|stack|news|bubble|cinematic)$", "", stem, flags=re.IGNORECASE)
-    stem = re.sub(r"^\d+[_-]+", "", stem)
+    stem = re.sub(r"^(?:\d{4}[-_]\d{2}[-_]\d{2}[-_])?(?:\d+[-_])+", "", stem)
     return _normalize_text(stem)
 
 
