@@ -1,9 +1,10 @@
-"""Node 1: Google Drive Queue & Archive Manager (Drive API v3)."""
+"""Node 1: Google Drive Queue, Archive & 3-Day Retention Manager (Drive API v3)."""
 
 from __future__ import annotations
 
 import io
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from google.auth.transport.requests import Request
@@ -40,6 +41,15 @@ def build_google_credentials(config: AgentConfig) -> Credentials:
     )
     creds.refresh(Request())
     return creds
+
+
+def _parse_drive_time(ts: str | None) -> datetime | None:
+    if not ts:
+        return None
+    try:
+        return datetime.fromisoformat(ts.replace("Z", "+00:00"))
+    except ValueError:
+        return None
 
 
 class DriveNode:
@@ -98,7 +108,6 @@ class DriveNode:
         logger.info("Selected queued clip: %s (%s)", filename, file_id)
         self._download_to_file(file_id, local_path)
 
-        # Look for sidecar <clip>.txt or POSTING*.md in the same Queue folder
         sidecar_txt = self._read_optional_text(f"{Path(filename).stem}.txt")
         posting_md = self._read_latest_posting_md()
 
@@ -116,7 +125,7 @@ class DriveNode:
             )
             perm_id = perm.get("id")
             public_url = f"https://drive.google.com/uc?export=download&id={file_id}"
-            logger.info("Created temporary public link for Instagram Graph API.")
+            logger.info("Created temporary public link for Instagram/Threads API.")
 
         return QueuedClip(
             file_id=file_id,
@@ -175,3 +184,100 @@ class DriveNode:
             fields="id, parents",
         ).execute()
         logger.info("Moved %s to Posted folder (%s).", clip.filename, self.config.drive_posted_folder_id)
+
+    def verify_in_posted(self, file_id: str) -> bool:
+        """Confirms the file is now in Posted, removed from Queue, and not trashed."""
+        meta = (
+            self.service.files()
+            .get(fileId=file_id, fields="id, parents, trashed")
+            .execute()
+        )
+        parents = meta.get("parents", [])
+        in_posted = self.config.drive_posted_folder_id in parents
+        in_queue = self.config.drive_queue_folder_id in parents
+        return in_posted and not in_queue and not meta.get("trashed", False)
+
+    def count_queue_mp4s(self) -> int:
+        q = (
+            f"'{self.config.drive_queue_folder_id}' in parents "
+            "and trashed = false "
+            "and (mimeType = 'video/mp4' or name contains '.mp4')"
+        )
+        res = self.service.files().list(q=q, pageSize=100, fields="files(id)").execute()
+        return len(res.get("files", []))
+
+    def archive_posting_packs_if_queue_empty(self) -> list[str]:
+        """Moves POSTING*.md / sidecar .txt files to Posted once all .mp4 clips in Queue are done."""
+        if self.count_queue_mp4s() > 0:
+            return []
+
+        q = (
+            f"'{self.config.drive_queue_folder_id}' in parents "
+            "and trashed = false "
+            "and (name contains '.md' or name contains '.txt')"
+        )
+        res = self.service.files().list(q=q, pageSize=50, fields="files(id, name)").execute()
+        archived: list[str] = []
+        date_prefix = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+
+        for item in res.get("files", []):
+            name = item["name"]
+            new_name = name if name.startswith("20") else f"{date_prefix}_{name}"
+            self.service.files().update(
+                fileId=item["id"],
+                body={"name": new_name},
+                addParents=self.config.drive_posted_folder_id,
+                removeParents=self.config.drive_queue_folder_id,
+                fields="id, name, parents",
+            ).execute()
+            archived.append(new_name)
+            logger.info("Archived caption file %s -> Posted/%s", name, new_name)
+
+        return archived
+
+    def cleanup_old_posted_files(self, retention_days: int | None = None) -> dict:
+        """Deletes files (.mp4 and POSTING*.md) in Posted older than retention_days."""
+        days = retention_days if retention_days is not None else self.config.posted_retention_days
+        cutoff = datetime.now(timezone.utc) - timedelta(days=days)
+
+        q = f"'{self.config.drive_posted_folder_id}' in parents and trashed = false"
+        deleted: list[str] = []
+        kept_count = 0
+        page_token: str | None = None
+
+        while True:
+            res = (
+                self.service.files()
+                .list(
+                    q=q,
+                    pageSize=100,
+                    pageToken=page_token,
+                    fields="nextPageToken, files(id, name, modifiedTime, createdTime)",
+                )
+                .execute()
+            )
+            for item in res.get("files", []):
+                file_time = _parse_drive_time(item.get("modifiedTime")) or _parse_drive_time(
+                    item.get("createdTime")
+                )
+                if file_time and file_time < cutoff:
+                    try:
+                        self.service.files().delete(fileId=item["id"]).execute()
+                        deleted.append(item["name"])
+                        logger.info("Deleted expired Posted file (>%dd): %s", days, item["name"])
+                    except Exception as exc:
+                        logger.warning("Permanent delete failed for %s, moving to Trash: %s", item["name"], exc)
+                        try:
+                            self.service.files().update(fileId=item["id"], body={"trashed": True}).execute()
+                            deleted.append(item["name"])
+                        except Exception as trash_exc:
+                            logger.error("Could not delete or trash %s: %s", item["name"], trash_exc)
+                            kept_count += 1
+                else:
+                    kept_count += 1
+
+            page_token = res.get("nextPageToken")
+            if not page_token:
+                break
+
+        return {"retention_days": days, "deleted": deleted, "kept_count": kept_count}
