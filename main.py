@@ -1,8 +1,8 @@
 """Main Orchestrator for GTA Clips VI Auto-Publisher Agent.
 
 Pulls 1 queued clip from Google Drive, parses its caption/hashtags, publishes to all
-enabled platforms (YouTube + TikTok now; Facebook + Instagram via 1-click toggle later),
-and moves the clip to the Posted folder so it is never duplicated.
+enabled platforms (YouTube, TikTok, Facebook, Instagram, Threads), moves the clip to
+the Posted folder, verifies Drive + 3-day retention cleanup, and sends an ntfy.sh alert.
 """
 
 from __future__ import annotations
@@ -26,6 +26,9 @@ def _print_banner(config: AgentConfig) -> None:
     logger.info(" TikTok    : %s (%s)", "ACTIVE" if config.enable_tiktok else "PAUSED", config.tiktok_mode)
     logger.info(" Facebook  : %s", "ACTIVE" if config.enable_facebook else "PAUSED (1-click ready)")
     logger.info(" Instagram : %s", "ACTIVE" if config.enable_instagram else "PAUSED (1-click ready)")
+    logger.info(" Threads   : %s", "ACTIVE" if config.enable_threads else "PAUSED (1-click ready)")
+    logger.info(" Alerts    : %s", "ntfy.sh ACTIVE" if config.ntfy_topic else "OFF (set NTFY_TOPIC)")
+    logger.info(" Retention : %d days in Posted", config.posted_retention_days)
     logger.info("==========================================")
 
 
@@ -54,11 +57,16 @@ def run_agent(config: AgentConfig | None = None) -> dict:
 
     # Lazy node imports so paused platforms never block execution
     from nodes.drive_node import DriveNode
+    from nodes.verifier_node import VerifierNode
 
     drive = DriveNode(config)
-    clip = drive.fetch_next_clip(need_public_url=config.enable_instagram)
+    verifier = VerifierNode(config, drive)
+
+    need_public_url = config.enable_instagram or config.enable_threads
+    clip = drive.fetch_next_clip(need_public_url=need_public_url)
     if not clip:
-        return {"status": "empty_queue"}
+        housekeeping = verifier.notify_empty_queue()
+        return {"status": "empty_queue", "housekeeping": housekeeping}
 
     meta = resolve_metadata(
         video_filename=clip.filename,
@@ -106,6 +114,15 @@ def run_agent(config: AgentConfig | None = None) -> dict:
             except Exception as exc:
                 logger.exception("Instagram upload failed: %s", exc)
                 errors["instagram"] = str(exc)
+
+        if config.enable_threads:
+            try:
+                from nodes.threads_node import ThreadsNode
+
+                results["threads"] = ThreadsNode(config).publish(clip.public_download_url or "", meta)
+            except Exception as exc:
+                logger.exception("Threads upload failed: %s", exc)
+                errors["threads"] = str(exc)
     finally:
         # Always revoke temporary public link & clean up local temp file
         drive.revoke_public_url(clip)
@@ -118,15 +135,26 @@ def run_agent(config: AgentConfig | None = None) -> dict:
     # Decide whether to archive the clip to Posted/
     all_ok = len(results) == len(active) and not errors
     any_ok = len(results) > 0
+    moved_to_posted = False
     if all_ok or (any_ok and config.move_on_partial_success):
         drive.move_to_posted(clip)
+        moved_to_posted = True
     else:
         logger.warning("Clip kept in Queue folder because publishing did not succeed.")
+
+    verification = verifier.verify_and_notify(
+        clip=clip,
+        active_platforms=active,
+        results=results,
+        errors=errors,
+        moved_to_posted=moved_to_posted,
+    )
 
     summary = {
         "clip": clip.filename,
         "succeeded": results,
         "failed": errors,
+        "verification": verification,
     }
     logger.info("Run Summary:\n%s", json.dumps(summary, indent=2))
 
