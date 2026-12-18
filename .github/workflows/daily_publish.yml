@@ -71,4 +71,9 @@ jobs:
           META_FB_PAGE_ID: ${{ secrets.META_FB_PAGE_ID }}
           META_IG_USER_ID: ${{ secrets.META_IG_USER_ID }}
           META_GRAPH_VERSION: ${{ vars.META_GRAPH_VERSION || 'v22.0' }}
+          ENABLE_THREADS: ${{ vars.ENABLE_THREADS || 'true' }}
+          THREADS_USER_ID: ${{ secrets.THREADS_USER_ID }}
+          THREADS_ACCESS_TOKEN: ${{ secrets.THREADS_ACCESS_TOKEN }}
+          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+          POSTED_RETENTION_DAYS: ${{ vars.POSTED_RETENTION_DAYS || '3' }}
         run: python main.py
