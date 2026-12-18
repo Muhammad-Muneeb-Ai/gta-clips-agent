@@ -17,6 +17,15 @@ def _as_bool(value: str | None, default: bool = False) -> bool:
     return value.strip().lower() in {"1", "true", "yes", "y", "on"}
 
 
+def _as_int(value: str | None, default: int) -> int:
+    if value is None or value.strip() == "":
+        return default
+    try:
+        return int(value.strip())
+    except ValueError:
+        return default
+
+
 @dataclass
 class AgentConfig:
     # Mode & safety
@@ -25,12 +34,16 @@ class AgentConfig:
         default_factory=lambda: _as_bool(os.getenv("MOVE_ON_PARTIAL_SUCCESS"), True)
     )
     work_dir: Path = field(default_factory=lambda: Path(os.getenv("WORK_DIR", ".agent_tmp")))
+    posted_retention_days: int = field(
+        default_factory=lambda: _as_int(os.getenv("POSTED_RETENTION_DAYS"), 3)
+    )
 
-    # Platform 1-click toggles (YouTube + TikTok ON by default; FB + IG OFF until warmed up)
+    # Platform 1-click toggles
     enable_youtube: bool = field(default_factory=lambda: _as_bool(os.getenv("ENABLE_YOUTUBE"), True))
     enable_tiktok: bool = field(default_factory=lambda: _as_bool(os.getenv("ENABLE_TIKTOK"), True))
     enable_facebook: bool = field(default_factory=lambda: _as_bool(os.getenv("ENABLE_FACEBOOK"), False))
     enable_instagram: bool = field(default_factory=lambda: _as_bool(os.getenv("ENABLE_INSTAGRAM"), False))
+    enable_threads: bool = field(default_factory=lambda: _as_bool(os.getenv("ENABLE_THREADS"), False))
 
     # Google Drive + YouTube shared OAuth2 credentials
     google_client_id: str = field(default_factory=lambda: os.getenv("GOOGLE_CLIENT_ID", "").strip())
@@ -55,11 +68,21 @@ class AgentConfig:
         default_factory=lambda: os.getenv("TIKTOK_PRIVACY_LEVEL", "PUBLIC_TO_EVERYONE").strip()
     )
 
-    # Meta (Facebook Page + Instagram Professional) — plug in after 3-5 day warm-up
+    # Meta (Facebook Page + Instagram Professional)
     meta_graph_version: str = field(default_factory=lambda: os.getenv("META_GRAPH_VERSION", "v22.0").strip())
     meta_access_token: str = field(default_factory=lambda: os.getenv("META_ACCESS_TOKEN", "").strip())
     meta_fb_page_id: str = field(default_factory=lambda: os.getenv("META_FB_PAGE_ID", "").strip())
     meta_ig_user_id: str = field(default_factory=lambda: os.getenv("META_IG_USER_ID", "").strip())
+
+    # Meta Threads API
+    threads_user_id: str = field(default_factory=lambda: os.getenv("THREADS_USER_ID", "").strip())
+    threads_access_token: str = field(default_factory=lambda: os.getenv("THREADS_ACCESS_TOKEN", "").strip())
+
+    # Notifications (ntfy.sh)
+    ntfy_topic: str = field(default_factory=lambda: os.getenv("NTFY_TOPIC", "").strip())
+    ntfy_server: str = field(
+        default_factory=lambda: os.getenv("NTFY_SERVER", "https://ntfy.sh").strip().rstrip("/")
+    )
 
     def enabled_platforms(self) -> list[str]:
         active = []
@@ -71,6 +94,8 @@ class AgentConfig:
             active.append("facebook")
         if self.enable_instagram:
             active.append("instagram")
+        if self.enable_threads:
+            active.append("threads")
         return active
 
     def validate(self) -> list[str]:
@@ -104,5 +129,11 @@ class AgentConfig:
                     missing.append("META_ACCESS_TOKEN")
                 if not self.meta_ig_user_id:
                     missing.append("META_IG_USER_ID")
+
+            if self.enable_threads:
+                if not self.threads_user_id:
+                    missing.append("THREADS_USER_ID")
+                if not self.threads_access_token:
+                    missing.append("THREADS_ACCESS_TOKEN")
 
         return missing
