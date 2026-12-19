@@ -7,6 +7,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 DEFAULT_HASHTAGS = ["#GTA6", "#GTAVI", "#GTAClips", "#GamingShorts", "#ViceCity"]
+STYLE_SUFFIX_RE = re.compile(
+    r"__(hookcard|stack|news|bubble|cinematic|fullscreen)$",
+    flags=re.IGNORECASE,
+)
+DATE_INDEX_PREFIX_RE = re.compile(r"^(?:\d{4}-\d{2}-\d{2}[_-]+)?\d{1,2}[_-]+")
 
 
 @dataclass
@@ -17,21 +22,38 @@ class ClipMetadata:
 
     @property
     def youtube_title(self) -> str:
-        base = self.title.strip()
+        base = _strip_markdown(self.title).strip()
         if "#shorts" not in base.lower() and len(base) <= 91:
             base = f"{base} #Shorts"
         return base[:100]
 
     @property
     def full_caption(self) -> str:
-        tag_str = " ".join(self.hashtags)
-        if tag_str and tag_str not in self.caption:
-            return f"{self.caption.strip()}\n\n{tag_str}".strip()
-        return self.caption.strip()
+        clean_caption = _strip_markdown(self.caption).strip()
+        existing_lower = clean_caption.lower()
+        missing_tags = [t for t in self.hashtags if t.lower() not in existing_lower]
+        if missing_tags:
+            return f"{clean_caption}\n\n{' '.join(missing_tags)}".strip()
+        return clean_caption
 
     @property
     def youtube_tags(self) -> list[str]:
-        return [t.lstrip("#") for t in self.hashtags if t.startswith("#")][:15]
+        seen: set[str] = set()
+        tags: list[str] = []
+        for t in self.hashtags:
+            clean = t.lstrip("#").strip()
+            if clean and clean.lower() not in seen:
+                seen.add(clean.lower())
+                tags.append(clean)
+        return tags[:15]
+
+
+def _strip_markdown(text: str) -> str:
+    """Removes raw Markdown formatting (**bold**, *italic*, `code`) so captions stay clean."""
+    cleaned = re.sub(r"[*_`]+", "", text)
+    cleaned = re.sub(r"^\s*[:—-]+\s*", "", cleaned)
+    cleaned = re.sub(r"\s+", " ", cleaned)
+    return cleaned.strip().strip('"').strip("'")
 
 
 def _normalize_text(text: str) -> str:
@@ -40,21 +62,24 @@ def _normalize_text(text: str) -> str:
 
 
 def _humanize_filename(video_filename: str) -> str:
-    stem = video_filename.rsplit(".", 1)[0]
-    stem = re.sub(r"__[a-zA-Z0-9_-]+$", "", stem)
-    stem = re.sub(r"^(?:\d{4}[-_]\d{2}[-_]\d{2}[-_])?(?:\d+[-_])+", "", stem)
-    return stem.replace("-", " ").replace("_", " ").strip().title()
+    stem = Path(video_filename).stem
+    stem = STYLE_SUFFIX_RE.sub("", stem)
+    stem = DATE_INDEX_PREFIX_RE.sub("", stem)
+    words = [w for w in re.split(r"[-_]+", stem) if w]
+    if not words:
+        return "Insane GTA 6 Moment"
+    return " ".join(words).title()
 
 
 def _extract_slug(video_filename: str) -> str:
     stem = Path(video_filename).stem
-    stem = re.sub(r"__(hookcard|stack|news|bubble|cinematic)$", "", stem, flags=re.IGNORECASE)
-    stem = re.sub(r"^(?:\d{4}[-_]\d{2}[-_]\d{2}[-_])?(?:\d+[-_])+", "", stem)
+    stem = STYLE_SUFFIX_RE.sub("", stem)
+    stem = DATE_INDEX_PREFIX_RE.sub("", stem)
     return _normalize_text(stem)
 
 
 def parse_sidecar_txt(txt_content: str, video_filename: str) -> ClipMetadata:
-    lines = [line.strip() for line in txt_content.splitlines() if line.strip()]
+    lines = [_strip_markdown(line) for line in txt_content.splitlines() if line.strip()]
     if not lines:
         return fallback_metadata(video_filename)
 
@@ -66,43 +91,72 @@ def parse_sidecar_txt(txt_content: str, video_filename: str) -> ClipMetadata:
 
 
 def parse_posting_markdown(md_content: str, video_filename: str) -> ClipMetadata | None:
-    """Matches a clip inside a BeyondGTAClips POSTING*.md file by filename or slug."""
+    """Matches a clip inside one or more combined POSTING*.md files by exact filename or slug."""
+    exact_name = Path(video_filename).name.lower()
+    exact_stem = Path(video_filename).stem.lower()
     slug = _extract_slug(video_filename)
+
     sections = re.split(r"(?m)^##+\s+", md_content)
     best_section = ""
 
+    # Pass 1: Exact filename match (most reliable across multiple daily packs)
     for sec in sections:
-        sec_norm = _normalize_text(sec)
-        if slug and slug in sec_norm:
+        sec_lower = sec.lower()
+        if exact_name in sec_lower or exact_stem in sec_lower:
             best_section = sec
             break
+
+    # Pass 2: Normalized slug match (handles minor naming variations)
+    if not best_section and slug:
+        for sec in sections:
+            if slug in _normalize_text(sec):
+                best_section = sec
+                break
 
     if not best_section:
         return None
 
-    first_line = best_section.splitlines()[0].strip()
-    clean_title = re.sub(r"[*_`]+", "", first_line)
-    clean_title = re.sub(r"^(Clip\s*\d+\s*[:—-]\s*)", "", clean_title, flags=re.IGNORECASE).strip()
+    # Prefer explicit **Title:** line if present; otherwise fall back to section header
+    title_match = re.search(
+        r"(?im)^\s*(?:\*\*Title\s*:\*\*|\*\*Title\*\*\s*:|Title\s*:)\s*(.+)$",
+        best_section,
+    )
+    if title_match:
+        clean_title = _strip_markdown(title_match.group(1))
+    else:
+        first_line = best_section.splitlines()[0].strip()
+        clean_title = _strip_markdown(first_line)
+        clean_title = re.sub(r"^(Clip\s*\d+\s*[:—-]\s*)", "", clean_title, flags=re.IGNORECASE).strip()
+
     if not clean_title:
         clean_title = _humanize_filename(video_filename)
 
-    # Try to grab Caption block or Hook A
+    # Match both "**Caption:**\nText" and "**Caption**: Text" without leaking trailing "**"
     caption_match = re.search(
-        r"(?is)(?:\*\*Caption\*\*|Caption)\s*[:—-]\s*(.+?)(?:\n\s*\n|\n\*\*|\n#|$)",
+        r"(?is)(?:\*\*Caption\s*:\*\*|\*\*Caption\*\*\s*[:—-]|Caption\s*[:—-])\s*\n?\s*(.+?)(?:\n\s*\n|\n\*\*|\n#|$)",
         best_section,
     )
     hook_match = re.search(
-        r"(?is)(?:\*\*Hook\s*A\*\*|Hook\s*A)\s*[:—-]\s*(.+?)(?:\n|$)",
+        r"(?is)(?:\*\*(?:On-Screen\s+Hook|Hook\s*A)\s*:\*\*|\*\*(?:On-Screen\s+Hook|Hook\s*A)\*\*\s*[:—-]|(?:On-Screen\s+Hook|Hook\s*A)\s*[:—-])\s*(.+?)(?:\n|$)",
         best_section,
     )
-    hashtags = re.findall(r"#[A-Za-z0-9_]+", best_section)
+
+    # Prefer dedicated **Hashtags:** block; fall back to all hashtags in section
+    hashtags_block = re.search(
+        r"(?is)(?:\*\*Hashtags\s*:\*\*|\*\*Hashtags\*\*\s*:|Hashtags\s*:)\s*\n?\s*(.+?)(?:\n\s*\n|\n##|$)",
+        best_section,
+    )
+    if hashtags_block:
+        hashtags = re.findall(r"#[A-Za-z0-9_]+", hashtags_block.group(1))
+    else:
+        hashtags = re.findall(r"#[A-Za-z0-9_]+", best_section)
 
     if caption_match:
-        caption = caption_match.group(1).strip().strip('"')
+        caption = _strip_markdown(caption_match.group(1))
     elif hook_match:
-        caption = hook_match.group(1).strip().strip('"')
+        caption = _strip_markdown(hook_match.group(1))
     else:
-        caption = f"{clean_title} — Daily GTA 6 viral moments!"
+        caption = f"{clean_title} — Daily GTA 6 viral moment!"
 
     return ClipMetadata(
         title=clean_title[:95],
@@ -115,7 +169,7 @@ def fallback_metadata(video_filename: str) -> ClipMetadata:
     title = _humanize_filename(video_filename)
     return ClipMetadata(
         title=f"{title} | GTA 6",
-        caption=f"{title} — What would you do first in Vice City? 🎮🔥",
+        caption=f"{title} — What would you do in GTA 6 Vice City?",
         hashtags=list(DEFAULT_HASHTAGS),
     )
 
