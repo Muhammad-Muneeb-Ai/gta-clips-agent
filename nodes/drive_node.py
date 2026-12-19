@@ -150,20 +150,31 @@ class DriveNode:
         return self._download_bytes(items[0]["id"]).decode("utf-8", errors="ignore")
 
     def _read_latest_posting_md(self) -> str | None:
+        """Reads and combines up to 5 recent raw POSTING*.md files so older queued clips still match."""
         q = (
             f"'{self.config.drive_queue_folder_id}' in parents "
-            "and name contains 'POSTING' and name contains '.md' and trashed = false"
+            "and name contains 'POSTING' and name contains '.md' "
+            "and mimeType != 'application/vnd.google-apps.document' "
+            "and trashed = false"
         )
         res = (
             self.service.files()
-            .list(q=q, orderBy="modifiedTime desc", pageSize=1, fields="files(id, name)")
+            .list(q=q, orderBy="modifiedTime desc", pageSize=5, fields="files(id, name)")
             .execute()
         )
         items = res.get("files", [])
         if not items:
             return None
-        logger.info("Found posting pack: %s", items[0]["name"])
-        return self._download_bytes(items[0]["id"]).decode("utf-8", errors="ignore")
+        chunks: list[str] = []
+        for item in items:
+            try:
+                text = self._download_bytes(item["id"]).decode("utf-8", errors="ignore")
+                if text.strip():
+                    chunks.append(text)
+                    logger.info("Loaded posting pack: %s", item["name"])
+            except Exception as exc:
+                logger.warning("Skipping unreadable posting pack %s: %s", item["name"], exc)
+        return "\n\n".join(chunks) if chunks else None
 
     def revoke_public_url(self, clip: QueuedClip) -> None:
         if clip.public_permission_id:
