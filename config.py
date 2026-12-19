@@ -52,7 +52,7 @@ class AgentConfig:
     drive_queue_folder_id: str = field(default_factory=lambda: os.getenv("DRIVE_QUEUE_FOLDER_ID", "").strip())
     drive_posted_folder_id: str = field(default_factory=lambda: os.getenv("DRIVE_POSTED_FOLDER_ID", "").strip())
 
-    # YouTube settings
+    # YouTube settings ("private" for mobile 1-click publish during warm-up, "public" for auto-live)
     youtube_privacy_status: str = field(
         default_factory=lambda: os.getenv("YOUTUBE_PRIVACY_STATUS", "public").strip().lower()
     )
@@ -69,9 +69,13 @@ class AgentConfig:
     )
 
     # Meta (Facebook Page + Instagram Professional)
+    # facebook_video_state: "DRAFT" (1-click manual publish in Meta Business Suite / FB) or "PUBLISHED"
     meta_graph_version: str = field(default_factory=lambda: os.getenv("META_GRAPH_VERSION", "v22.0").strip())
     meta_access_token: str = field(default_factory=lambda: os.getenv("META_ACCESS_TOKEN", "").strip())
     meta_fb_page_id: str = field(default_factory=lambda: os.getenv("META_FB_PAGE_ID", "").strip())
+    facebook_video_state: str = field(
+        default_factory=lambda: os.getenv("FACEBOOK_VIDEO_STATE", "DRAFT").strip().upper()
+    )
     meta_ig_user_id: str = field(default_factory=lambda: os.getenv("META_IG_USER_ID", "").strip())
 
     # Meta Threads API
