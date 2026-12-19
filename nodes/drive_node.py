@@ -235,8 +235,22 @@ class DriveNode:
 
         return archived
 
+    def _delete_or_trash_file(self, file_id: str, name: str, label: str) -> bool:
+        try:
+            self.service.files().delete(fileId=file_id).execute()
+            logger.info("Deleted expired %s: %s", label, name)
+            return True
+        except Exception as exc:
+            logger.warning("Permanent delete failed for %s, moving to Trash: %s", name, exc)
+            try:
+                self.service.files().update(fileId=file_id, body={"trashed": True}).execute()
+                return True
+            except Exception as trash_exc:
+                logger.error("Could not delete or trash %s: %s", name, trash_exc)
+                return False
+
     def cleanup_old_posted_files(self, retention_days: int | None = None) -> dict:
-        """Deletes files (.mp4 and POSTING*.md) in Posted older than retention_days."""
+        """Deletes files in Posted older than retention_days AND stale >retention_days .md/.txt files in Queue."""
         days = retention_days if retention_days is not None else self.config.posted_retention_days
         cutoff = datetime.now(timezone.utc) - timedelta(days=days)
 
@@ -261,23 +275,42 @@ class DriveNode:
                     item.get("createdTime")
                 )
                 if file_time and file_time < cutoff:
-                    try:
-                        self.service.files().delete(fileId=item["id"]).execute()
+                    if self._delete_or_trash_file(item["id"], item["name"], f"Posted file (>{days}d)"):
                         deleted.append(item["name"])
-                        logger.info("Deleted expired Posted file (>%dd): %s", days, item["name"])
-                    except Exception as exc:
-                        logger.warning("Permanent delete failed for %s, moving to Trash: %s", item["name"], exc)
-                        try:
-                            self.service.files().update(fileId=item["id"], body={"trashed": True}).execute()
-                            deleted.append(item["name"])
-                        except Exception as trash_exc:
-                            logger.error("Could not delete or trash %s: %s", item["name"], trash_exc)
-                            kept_count += 1
+                    else:
+                        kept_count += 1
                 else:
                     kept_count += 1
 
             page_token = res.get("nextPageToken")
             if not page_token:
                 break
+
+        # Also delete stale POSTING*.md / .txt files (>retention_days) from Queue,
+        # while always keeping the single newest caption pack intact for active clips.
+        q_md = (
+            f"'{self.config.drive_queue_folder_id}' in parents "
+            "and trashed = false "
+            "and (name contains '.md' or name contains '.txt')"
+        )
+        md_res = (
+            self.service.files()
+            .list(
+                q=q_md,
+                orderBy="modifiedTime desc",
+                pageSize=50,
+                fields="files(id, name, modifiedTime, createdTime)",
+            )
+            .execute()
+        )
+        for idx, item in enumerate(md_res.get("files", [])):
+            if idx == 0:
+                continue  # Never delete the latest POSTING_DAILY.md in Queue
+            file_time = _parse_drive_time(item.get("modifiedTime")) or _parse_drive_time(
+                item.get("createdTime")
+            )
+            if file_time and file_time < cutoff:
+                if self._delete_or_trash_file(item["id"], item["name"], f"Queue caption file (>{days}d)"):
+                    deleted.append(f"Queue/{item['name']}")
 
         return {"retention_days": days, "deleted": deleted, "kept_count": kept_count}
