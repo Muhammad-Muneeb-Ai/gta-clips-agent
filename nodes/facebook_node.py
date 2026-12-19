@@ -1,4 +1,4 @@
-"""Node 4: Facebook Page Reels Publisher (Meta Graph API — 1-click ready after warm-up)."""
+"""Node 4: Facebook Page Reels Publisher (Meta Graph API — supports DRAFT & PUBLISHED)."""
 
 from __future__ import annotations
 
@@ -12,6 +12,8 @@ from utils.logger import get_logger
 
 logger = get_logger("facebook_node")
 
+VALID_VIDEO_STATES = {"DRAFT", "PUBLISHED"}
+
 
 class FacebookNode:
     def __init__(self, config: AgentConfig):
@@ -20,13 +22,18 @@ class FacebookNode:
         self.rupload_base = f"https://rupload.facebook.com/video-upload/{config.meta_graph_version}"
 
     def publish(self, video_path: Path, meta: ClipMetadata) -> dict:
-        """Publishes a Facebook Page Reel using Meta's official 3-step Reels Publishing API."""
+        """Uploads a Facebook Page Reel as DRAFT (1-click manual publish) or PUBLISHED."""
         page_id = self.config.meta_fb_page_id
         token = self.config.meta_access_token
         file_size = video_path.stat().st_size
 
+        video_state = self.config.facebook_video_state.upper()
+        if video_state not in VALID_VIDEO_STATES:
+            logger.warning("Unknown FACEBOOK_VIDEO_STATE=%r; defaulting to DRAFT.", video_state)
+            video_state = "DRAFT"
+
         # Step 1: Initialize upload session
-        logger.info("Initializing Facebook Page Reel upload for Page %s...", page_id)
+        logger.info("Initializing Facebook Page Reel upload (%s) for Page %s...", video_state, page_id)
         start_resp = requests.post(
             f"{self.graph_base}/{page_id}/video_reels",
             data={"upload_phase": "start", "access_token": token},
@@ -55,14 +62,15 @@ class FacebookNode:
         if not up_resp.ok:
             raise RuntimeError(f"Facebook Reels binary upload failed: {up_resp.text}")
 
-        # Step 3: Publish Reel with caption
-        logger.info("Publishing Facebook Reel (video_id=%s)...", video_id)
+        # Step 3: Finish upload as DRAFT or PUBLISHED
+        logger.info("Finalizing Facebook Reel as %s (video_id=%s)...", video_state, video_id)
         finish_resp = requests.post(
             f"{self.graph_base}/{page_id}/video_reels",
             data={
                 "upload_phase": "finish",
                 "video_id": video_id,
-                "video_state": "PUBLISHED",
+                "video_state": video_state,
+                "title": meta.title[:255],
                 "description": meta.full_caption,
                 "access_token": token,
             },
@@ -70,7 +78,11 @@ class FacebookNode:
         )
         finish_data = finish_resp.json()
         if not finish_resp.ok or not finish_data.get("success", False):
-            raise RuntimeError(f"Facebook Reels publish failed: {finish_data}")
+            raise RuntimeError(f"Facebook Reels finish ({video_state}) failed: {finish_data}")
 
-        logger.info("Facebook Page Reel published! video_id=%s", video_id)
-        return {"platform": "facebook", "id": video_id}
+        logger.info("Facebook Page Reel saved as %s! video_id=%s", video_state, video_id)
+        return {
+            "platform": "facebook",
+            "id": video_id,
+            "status": f"{video_state} ({video_id})",
+        }
