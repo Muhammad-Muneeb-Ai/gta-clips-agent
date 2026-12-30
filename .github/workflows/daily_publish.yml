@@ -1,13 +1,12 @@
 name: Daily GTA Clips VI Auto-Publisher
 
 on:
-  schedule:
     # 2:00 PM PKT (09:00 UTC)
     #- cron: "0 9 * * *"
     # 7:00 PM PKT (14:00 UTC)
-    - cron: "0 14 * * *"
+    #- cron: "0 14 * * *"
     # 11:00 PM PKT (18:00 UTC)
-    - cron: "0 18 * * *"
+    #- cron: "0 18 * * *"
     
   workflow_dispatch:
     inputs:
